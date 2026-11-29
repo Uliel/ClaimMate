@@ -1,23 +1,23 @@
 # ClaimMate AI: Vision
 
-**Objective:** Make medical and financial rights accessible to policyholders in Israel under the National Health Basket (Sal HaBriut), HMO supplemental insurance plans (Shaban), and personal accident insurance, while ensuring absolute mathematical accuracy and preventing AI hallucinations[cite: 8].
+**Objective:** Make Israeli health insurance (ביטוחי בריאות) rights and reimbursements accessible to policyholders across the National Health Basket (Sal HaBriut) and HMO supplemental insurance plans (Shaban), while ensuring strict mathematical accuracy and zero AI hallucinations.
 
-**Architecture Principle:** Strict dual-pane separation[cite: 8]:
-* **Right Pane (Deterministic Search):** Pure Python keyword search over official local health and insurance text documents (no AI)[cite: 8].
-* **Left Pane (Personal AI Assistant):** Multi-step conversational agent combining RAG, deterministic Tool Calling, and an Agent Loop[cite: 8].
+**Strict Grounding Principle:** All eligibility rules, reimbursement percentages, annual caps, co-payments, and required forms must be retrieved directly from official **Kol Zchut (כל זכות)** and **Ministry of Health (משרד הבריאות)** documents stored in `data/`. The system must never rely on hardcoded policy numbers or invented figures; if a rule or document is absent from `data/`, the assistant must explicitly state what is missing and refuse to guess.
+
+**Architecture Principle:** Strict dual-pane separation:
+* **Right Pane (Deterministic Search):** Pure Python keyword search over official local Kol Zchut and Ministry of Health text documents in `data/` (no AI).
+* **Left Pane (Personal AI Assistant):** Multi-step conversational agent combining RAG over `data/`, deterministic Python calculation tools (parameterized by retrieved policy values), and an Agent Loop.
 
 | Component | System Role | Implementation File |
 | :--- | :--- | :--- |
-| **RAG** | Retrieves official legal and insurance clauses from local files as context to prevent hallucinations[cite: 8] | `src/rag_engine.py`[cite: 8] |
-| **Tool Calling** | Executes deterministic Python functions for 80% reimbursement (up to 650 ILS), 75% accident pay, and ambulance exemptions[cite: 8] | `src/tools.py`[cite: 8] |
-| **Agent Loop** | Conducts clarifying dialogue to gather missing details (age, daily wage, fracture) and guides claim submission[cite: 8] | `src/agent.py`[cite: 8] |
-| **User Interface** | Streamlit web app with a user profile sidebar, direct search pane, and AI chat pane[cite: 9] | `src/app.py`[cite: 9] |
+| **Knowledge Retrieval (`data/`)** | Loads, indexes, and searches official Kol Zchut and Ministry of Health documents for both keyword search and RAG context | `src/knowledge_base.py` |
+| **Deterministic Calculations** | Executes pure Python math for reimbursement payouts, annual cap remaining, and co-pay calculations using figures retrieved from `data/` | `src/calculator.py` |
+| **AI Agent Logic** | Conducts multi-turn clarifying dialogue, retrieves official clauses via RAG, invokes calculation tools, and enforces refusal when evidence is missing | `src/agent.py` |
+| **User Interface** | Streamlit dual-pane web app with a policyholder context sidebar, deterministic search pane, and AI assistant chat pane | `src/app.py` |
 
 ## Covered Knowledge Domains
-1. **Dental Care:** Free dental basket up to age 18, subsidized care for ages 72+, and Shaban root canal subsidies[cite: 8].
-2. **Personal Accidents:** Ambulance fee exemptions (fracture/hospitalization) and National Insurance accident pay (75% of salary up to 90 days)[cite: 8].
-3. **Specialist Consultations:** Up to 3 consultations per calendar year with 80% reimbursement capped at 650 ILS[cite: 8].
-4. **Pregnancy & Childbirth:** Cumulative Shaban budget of up to 8,000 ILS for genetic tests, private scans, and doula services[cite: 8].
+1. **Specialist Doctor Consultations (התייעצות עם רופא מומחה / חוות דעת שנייה):** Eligibility conditions, referral or specialist tier requirements, annual consultation quotas, reimbursement percentages, and per-visit caps as documented in official Kol Zchut and Ministry of Health sources in `data/`.
+2. **Advanced Diagnostic Tests (בדיקות אבחנתיות מתקדמות כגון MRI / CT):** Eligibility criteria under Sal HaBriut vs. HMO supplemental plans (Shaban), referral and prior-authorization rules, waiting time/provider tracks, and co-payment or reimbursement terms as documented in `data/`.
 
 ## Target End-to-End Flow
-A 24-year-old policyholder reports a broken ankle, ambulance evacuation, and 14 missed workdays (300 ILS daily wage)[cite: 9]. The agent identifies both HMO and National Insurance claims, verifies full ambulance exemption via RAG (`accidents_rights.txt`), computes exact compensation of **3,150 ILS** via `calculate_accident_compensation(300, 14)`, and instructs the user to submit National Insurance Form 283[cite: 9].
+A policyholder asks about reimbursement for a private specialist consultation (or second opinion) and provides their HMO, supplemental plan tier, and consultation receipt amount. The agent retrieves the governing clauses from `data/`, asks clarifying questions for any missing details (such as whether the doctor is on the insurer's agreement list or how many consultations were already used this year), passes the policy percentage and cap retrieved from `data/` together with the user's receipt amount into the deterministic Python calculator, and presents the exact computed reimbursement alongside source citations and claim submission steps.
