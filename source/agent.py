@@ -3,6 +3,128 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
+
+from source.calculator import ReimbursementResult, calculate_consultation_reimbursement
+from source.knowledge_base import DocumentPassage, retrieve_clauses
+
+_STUB_REIMBURSEMENT_RATE = 0.80
+_STUB_PER_VISIT_CAP = 680.0
+_STUB_ANNUAL_QUOTA = 3
+
+_HEB_BOUNDARY_LEFT = r"(?:^|[\s,\"'()\-.:;?!]|[בהכלמוש])"
+_HEB_BOUNDARY_RIGHT = r"(?=$|[\s,\"'()\-.:;?!])"
+
+_HMO_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(rf"\bclalit\b|{_HEB_BOUNDARY_LEFT}כללית{_HEB_BOUNDARY_RIGHT}", re.IGNORECASE), "כללית"),
+    (re.compile(rf"\bmaccabi\b|{_HEB_BOUNDARY_LEFT}מכבי{_HEB_BOUNDARY_RIGHT}", re.IGNORECASE), "מכבי"),
+    (re.compile(rf"\bmeuhedet\b|{_HEB_BOUNDARY_LEFT}מאוחדת{_HEB_BOUNDARY_RIGHT}", re.IGNORECASE), "מאוחדת"),
+    (re.compile(rf"\bleumit\b|{_HEB_BOUNDARY_LEFT}לאומית{_HEB_BOUNDARY_RIGHT}", re.IGNORECASE), "לאומית"),
+]
+
+_HMO_ALIASES: dict[str, tuple[str, ...]] = {
+    "כללית": ("כללית", "clalit"),
+    "מכבי": ("מכבי", "maccabi"),
+    "מאוחדת": ("מאוחדת", "meuhedet"),
+    "לאומית": ("לאומית", "leumit"),
+}
+
+_TIER_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(r"\bmushlam\s+platinum\b|(?:כללית\s+)?מושלם\s+פלטיני?ום", re.IGNORECASE),
+        "מושלם פלטינום",
+    ),
+    (
+        re.compile(r"\bmushlam\s+zahav\b|(?:כללית\s+)?מושלם\s+זהב", re.IGNORECASE),
+        "מושלם זהב",
+    ),
+    (re.compile(r"\bmaccabi\s+sheli\b|מכבי\s+שלי", re.IGNORECASE), "מכבי שלי"),
+    (re.compile(r"\bmaccabi\s+zahav\b|(?:מכבי|מגן)\s+זהב", re.IGNORECASE), "מכבי זהב"),
+    (re.compile(r"\bmaccabi\s+(?:kesef|silver)\b|(?:מכבי|מגן)\s+כסף", re.IGNORECASE), "מכבי כסף"),
+    (re.compile(r"\bmeuhedet\s+(?:c|si)\b|מאוחדת\s+שיא", re.IGNORECASE), "מאוחדת שיא"),
+    (re.compile(r"\bmeuhedet\s+adif\b|מאוחדת\s+עדיף", re.IGNORECASE), "מאוחדת עדיף"),
+    (re.compile(r"\bleumit\s+zahav\b|לאומית\s+זהב", re.IGNORECASE), "לאומית זהב"),
+    (re.compile(r"\bleumit\s+kesef\b|לאומית\s+כסף", re.IGNORECASE), "לאומית כסף"),
+    (re.compile(rf"\bplatinum\b|{_HEB_BOUNDARY_LEFT}פלטיני?ום{_HEB_BOUNDARY_RIGHT}", re.IGNORECASE), "פלטינום"),
+    (re.compile(rf"\bzahav\b|{_HEB_BOUNDARY_LEFT}זהב{_HEB_BOUNDARY_RIGHT}", re.IGNORECASE), "זהב"),
+    (re.compile(r"\bkesef\b|(?:תוכנית|מסלול|רובד)\s+כסף", re.IGNORECASE), "כסף"),
+    (re.compile(r"\badif\b|(?:תוכנית|מסלול|רובד)\s+עדיף", re.IGNORECASE), "עדיף"),
+    (re.compile(r"\bsheli\b|(?:תוכנית|מסלול|רובד)\s+שלי", re.IGNORECASE), "שלי"),
+    (re.compile(r"\bsi\b|(?:תוכנית|מסלול|רובד)\s+שיא", re.IGNORECASE), "שיא"),
+]
+
+_SHORT_TIER_REPLY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(rf"^{_HEB_BOUNDARY_LEFT}?כסף{_HEB_BOUNDARY_RIGHT}?$"), "כסף"),
+    (re.compile(rf"^{_HEB_BOUNDARY_LEFT}?עדיף{_HEB_BOUNDARY_RIGHT}?$"), "עדיף"),
+    (re.compile(rf"^{_HEB_BOUNDARY_LEFT}?שלי{_HEB_BOUNDARY_RIGHT}?$"), "שלי"),
+    (re.compile(rf"^{_HEB_BOUNDARY_LEFT}?שיא{_HEB_BOUNDARY_RIGHT}?$"), "שיא"),
+]
+
+_TIER_ALIASES: dict[str, tuple[str, ...]] = {
+    "מושלם פלטינום": ("מושלם פלטינום", "פלטינום", "mushlam platinum", "platinum"),
+    "מושלם זהב": ("מושלם זהב", "זהב", "mushlam zahav", "zahav"),
+    "מכבי שלי": ("מכבי שלי", "maccabi sheli"),
+    "מכבי זהב": ("מכבי זהב", "מגן זהב", "maccabi zahav"),
+    "מכבי כסף": ("מכבי כסף", "מגן כסף", "maccabi kesef", "maccabi silver"),
+    "מאוחדת שיא": ("מאוחדת שיא", "שיא", "meuhedet c", "meuhedet si"),
+    "מאוחדת עדיף": ("מאוחדת עדיף", "עדיף", "meuhedet adif"),
+    "לאומית זהב": ("לאומית זהב", "leumit zahav"),
+    "לאומית כסף": ("לאומית כסף", "leumit kesef"),
+}
+
+_TIER_BY_HMO_AND_SHORT: dict[tuple[str, str], str] = {
+    ("כללית", "פלטינום"): "מושלם פלטינום",
+    ("כללית", "זהב"): "מושלם זהב",
+    ("מכבי", "שלי"): "מכבי שלי",
+    ("מכבי", "זהב"): "מכבי זהב",
+    ("מכבי", "כסף"): "מכבי כסף",
+    ("מאוחדת", "שיא"): "מאוחדת שיא",
+    ("מאוחדת", "עדיף"): "מאוחדת עדיף",
+    ("לאומית", "זהב"): "לאומית זהב",
+    ("לאומית", "כסף"): "לאומית כסף",
+}
+
+_OUT_OF_SCOPE_RE = re.compile(
+    r"\b(?:dental|root\s+canal|work\s+accident|national\s+insurance|bituach\s+leumi|ambulance|car\s+accident)\b"
+    r"|שיניים|טיפול\s+שורש|סתימה|יישור\s+שיניים|תאונת\s+עבודה|ביטוח\s+לאומי|דמי\s+פגיעה|אמבולנס|מד[\"״']?א|תאונת\s+דרכים",
+    re.IGNORECASE,
+)
+_IN_SCOPE_RE = re.compile(
+    r"\b(?:specialist|orthopedic|doctor|consultation|second\s+opinion|mri|ct|scan|shaban|supplemental)\b"
+    r"|רופא|מומחה|אורתופד|התייעצות|ייעוץ|חוות\s+דעת|שב[\"״']?ן|משלים|הדמיה|בדיקה|טופס\s*17",
+    re.IGNORECASE,
+)
+
+_WORD_NUMBERS = {
+    "zero": 0,
+    "none": 0,
+    "no": 0,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "אפס": 0,
+    "כלום": 0,
+    "אין": 0,
+    "לא": 0,
+    "אחת": 1,
+    "אחד": 1,
+    "שתיים": 2,
+    "שניים": 2,
+    "שתי": 2,
+    "שני": 2,
+    "פעמיים": 2,
+    "שלוש": 3,
+    "שלושה": 3,
+    "ארבע": 4,
+    "ארבעה": 4,
+    "חמש": 5,
+    "חמישה": 5,
+    "שש": 6,
+    "שישה": 6,
+}
 
 
 @dataclass
@@ -46,6 +168,447 @@ class AgentResponse:
     citations: list[str] = field(default_factory=list)
 
 
+def _extract_hmo(text: str) -> str | None:
+    for pattern, canonical in _HMO_PATTERNS:
+        if pattern.search(text):
+            return canonical
+    return None
+
+
+def _extract_plan_tier(text: str, expect_tier_reply: bool = False) -> str | None:
+    for pattern, canonical in _TIER_PATTERNS:
+        if pattern.search(text):
+            return canonical
+    if expect_tier_reply:
+        stripped = text.strip()
+        for pattern, canonical in _SHORT_TIER_REPLY_PATTERNS:
+            if pattern.match(stripped):
+                return canonical
+    return None
+
+
+def _resolve_tier_with_hmo(plan_tier: str | None, hmo: str | None) -> str | None:
+    if plan_tier and hmo:
+        return _TIER_BY_HMO_AND_SHORT.get((hmo, plan_tier), plan_tier)
+    return plan_tier
+
+
+def _extract_doctor_track(text: str) -> str | None:
+    lowered = text.lower()
+    negated_arrangement = bool(
+        re.search(
+            r"(?:not\s+(?:on|in)\s+(?:the\s+)?(?:hmo\s+)?(?:arrangement|agreement)"
+            r"|non[-\s]?arrangement"
+            r"|(?:לא|אינו|אינה|שאינו|שאינה|בלי|ללא|מחוץ\s+ל)\s*(?:נמצא\s+|נמצאת\s+)?(?:ב|ל)?הסדר"
+            r"|אין\s+לו\s+הסדר)",
+            lowered,
+        )
+    )
+    if negated_arrangement:
+        return "private"
+
+    if re.search(
+        r"\b(?:private|out[-\s]?of[-\s]?network|reimbursement\s+track)\b"
+        r"|פרטי(?:ת|ים)?|מסלול\s+החזר",
+        lowered,
+    ):
+        return "private"
+
+    if re.search(
+        r"\b(?:arrangement|agreement|in[-\s]?network|hesder|contracted)\b"
+        rf"|{_HEB_BOUNDARY_LEFT}(?:הסדר|הסכם){_HEB_BOUNDARY_RIGHT}",
+        lowered,
+    ):
+        return "arrangement"
+
+    return None
+
+
+def _extract_receipt_amount(text: str, expect_amount_reply: bool = False) -> float | None:
+    currency_patterns = [
+        re.compile(r"(?:₪|ils|nis)\s*(\d[\d,]*(?:\.\d{1,2})?)", re.IGNORECASE),
+        re.compile(r"(\d[\d,]*(?:\.\d{1,2})?)\s*(?:ils|nis|₪|ש[\"״]?ח|שח|שקלים|שקל)", re.IGNORECASE),
+        re.compile(
+            r"(?:paid|pay|cost|receipt|fee|charged|billed|amount"
+            r"|שילמתי|שולם|עלה(?:\s+לי)?|עלות|סכום|קבלה(?:\s+על|\s+של)?|חשבונית(?:\s+על|\s+של)?|בסך|מחיר)"
+            r"\D{0,15}(\d[\d,]*(?:\.\d{1,2})?)",
+            re.IGNORECASE,
+        ),
+    ]
+    for pattern in currency_patterns:
+        match = pattern.search(text)
+        if match:
+            value = float(match.group(1).replace(",", ""))
+            if value > 0:
+                return value
+
+    if expect_amount_reply:
+        standalone = re.search(r"\b(\d[\d,]*(?:\.\d{1,2})?)\b", text)
+        if standalone:
+            value = float(standalone.group(1).replace(",", ""))
+            if value >= 50:
+                return value
+
+    return None
+
+
+def _extract_prior_consultations(text: str, expect_prior_reply: bool = False) -> int | None:
+    lowered = text.lower()
+
+    numeric_patterns = [
+        re.compile(
+            r"\b(\d{1,2})\s+(?:prior\s+)?(?:specialist\s+)?(?:consultations?|visits?|second\s+opinions?|claims?|times?)\b",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"\b(?:used|claimed|had)\s+(\d{1,2})(?:\s+(?:consultations?|visits?|prior|so\s+far|this\s+year))?\b",
+            re.IGNORECASE,
+        ),
+        re.compile(r"\bprior(?:\s+consultations?)?\s*[:=]?\s*(\d{1,2})\b", re.IGNORECASE),
+        re.compile(
+            r"(?<!\d)(\d{1,2})\s+(?:התייעצויות|התייעצות|ייעוצים|ייעוץ|ביקורים|פעמים|חוות\s+דעת|תביעות)",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"(?:ניצלתי|הגשתי|תבעתי|היו\s+לי|עשיתי|השתמשתי\s+ב|כבר\s+ניצלתי)\s*(\d{1,2})(?!\d)",
+            re.IGNORECASE,
+        ),
+    ]
+    for pattern in numeric_patterns:
+        match = pattern.search(lowered)
+        if match:
+            return int(match.group(1))
+
+    if re.search(
+        r"\b(?:no\s+prior|haven'?t\s+used\s+any|have\s+not\s+used\s+any|first\s+(?:consultation|visit|time)"
+        r"|zero\s+(?:prior|consultations?|visits?)|none\s+(?:yet|used)?)\b"
+        r"|(?:עדיין\s+)?לא\s+(?:ניצלתי|הגשתי|תבעתי|היו(?:\s+לי)?|עשיתי)"
+        r"|אף\s+(?:פעם|אחת|אחד)"
+        r"|בכלל\s+לא"
+        r"|(?:ביקור|ייעוץ)\s+ה?ראשון"
+        r"|(?:התייעצות|ה?פעם)\s+ה?ראשונה"
+        r"|אפס\s+(?:התייעצויות|ייעוצים|ביקורים|פעמים)",
+        lowered,
+    ):
+        return 0
+
+    word_match = re.search(
+        r"\b(zero|none|one|two|three|four|five|six)\s+(?:prior\s+)?(?:consultations?|visits?|second\s+opinions?|times?)\b",
+        lowered,
+    )
+    if word_match:
+        return _WORD_NUMBERS[word_match.group(1)]
+
+    heb_word_match = re.search(
+        r"(?:^|\s)(אפס|אחת|אחד|שתיים|שניים|שתי|שני|שלוש|שלושה|ארבע|ארבעה|חמש|חמישה|שש|שישה)"
+        r"\s+(?:התייעצויות|התייעצות|ייעוצים|ייעוץ|ביקורים|ביקור|פעמים|חוות\s+דעת|תביעות)",
+        lowered,
+    )
+    if heb_word_match:
+        return _WORD_NUMBERS[heb_word_match.group(1)]
+
+    heb_verb_word_match = re.search(
+        r"(?:ניצלתי|הגשתי|תבעתי|היו\s+לי|עשיתי)\s+(אחת|אחד|פעם\s+אחת|שתיים|שניים|פעמיים|שלוש|שלושה|ארבע|ארבעה|חמש|חמישה|שש|שישה)(?=$|[\s,.!?])",
+        lowered,
+    )
+    if heb_verb_word_match:
+        token = heb_verb_word_match.group(1)
+        return 1 if token == "פעם אחת" else _WORD_NUMBERS[token]
+
+    if re.search(r"(?:^|\s)פעם\s+אחת(?=$|[\s,.!?])", lowered):
+        return 1
+    if re.search(r"(?:^|\s)פעמיים(?=$|[\s,.!?])", lowered):
+        return 2
+
+    if expect_prior_reply:
+        stripped = lowered.strip().rstrip(".!,?")
+        if stripped in _WORD_NUMBERS:
+            return _WORD_NUMBERS[stripped]
+        single_num = re.fullmatch(r"\d{1,2}", stripped)
+        if single_num:
+            return int(single_num.group(0))
+
+    return None
+
+
+def _extract_policy_parameters(
+    passages: list[DocumentPassage],
+    hmo: str | None,
+    plan_tier: str | None,
+) -> tuple[float, float, int, bool]:
+    """Extract (rate, cap, annual_quota, is_stub) from retrieved passages or return stub defaults."""
+    if not passages:
+        return (_STUB_REIMBURSEMENT_RATE, _STUB_PER_VISIT_CAP, _STUB_ANNUAL_QUOTA, True)
+
+    hmo_terms = _HMO_ALIASES.get(hmo, (hmo,)) if hmo else ()
+    tier_terms = _TIER_ALIASES.get(plan_tier, (plan_tier,)) if plan_tier else ()
+
+    def relevance(passage: DocumentPassage) -> int:
+        combined = f"{passage.source_file} {passage.section_heading} {passage.text}".lower()
+        score = 0
+        if any(term.lower() in combined for term in hmo_terms if term):
+            score += 2
+        if any(term.lower() in combined for term in tier_terms if term):
+            score += 2
+        return score
+
+    ordered = sorted(passages, key=relevance, reverse=True)
+
+    rate: float | None = None
+    cap: float | None = None
+    quota: int | None = None
+
+    for passage in ordered:
+        text = passage.text
+        if rate is None:
+            rate_match = re.search(
+                r"(?:reimburse\w*|refund|coverage|rate|החזר|כיסוי|שיפוי|שיעור)\D{0,30}?(\d{1,3}(?:\.\d+)?)\s*%"
+                r"|(\d{1,3}(?:\.\d+)?)\s*%\s*(?:of\s+the\s+(?:cost|receipt)|reimbursement|החזר|מ(?:ה)?עלות|מהוצאה|מההוצאה|מהקבלה)?",
+                text,
+                re.IGNORECASE,
+            )
+            if rate_match:
+                raw_pct = float(rate_match.group(1) or rate_match.group(2))
+                if 0 < raw_pct <= 100:
+                    rate = raw_pct / 100.0
+
+        if cap is None:
+            cap_match = re.search(
+                r"(?:cap|up\s+to|maximum|max|limit|תקרה|תקרת\s+החזר|החזר\s+מרבי|סכום\s+מרבי|מקסימום|עד)\D{0,25}?"
+                r"(?:(?:₪|ils|nis)\s*(\d{1,3}(?:,\d{3})*(?:\.\d+)?)|(\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s*(?:ils|nis|₪|ש[\"״]?ח|שח|שקלים|שקל))"
+                r"|(\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s*(?:ils|nis|₪|ש[\"״]?ח|שח|שקלים|שקל)\s*(?:per\s+visit|cap|maximum|max|לביקור|לייעוץ|להתייעצות|תקרה)",
+                text,
+                re.IGNORECASE,
+            )
+            if cap_match:
+                raw_cap = (cap_match.group(1) or cap_match.group(2) or cap_match.group(3)).replace(",", "")
+                cap = float(raw_cap)
+
+        if quota is None:
+            quota_match = re.search(
+                r"\b(\d{1,2})\s+(?:specialist\s+)?(?:consultations?|visits?|second\s+opinions?|ייעוצים|התייעצויות|ביקורים|חוות\s+דעת)\s+"
+                r"(?:per\s+(?:calendar\s+)?year|annually|a\s+year|בשנה(?:\s+קלנדרית)?|לשנה)"
+                r"|(?:annual\s+quota|annual\s+limit|quota|מכסה\s+שנתית|מכסת\s+הייעוצים|מכסת\s+ההתייעצויות)\D{0,20}?(\d{1,2})\b",
+                text,
+                re.IGNORECASE,
+            )
+            if quota_match:
+                quota = int(quota_match.group(1) or quota_match.group(2))
+
+    if rate is not None and cap is not None and quota is not None:
+        return (rate, cap, quota, False)
+
+    return (_STUB_REIMBURSEMENT_RATE, _STUB_PER_VISIT_CAP, _STUB_ANNUAL_QUOTA, True)
+
+
+def _gather_user_inputs(
+    user_message: str,
+    history: list[ChatMessage],
+    profile: PolicyholderProfile | None,
+) -> dict[str, object]:
+    """Merge extracted slot values across conversation history, latest message, and profile."""
+    user_turns = [msg.content for msg in history if msg.role == "user"]
+    if not user_turns or user_turns[-1].strip() != user_message.strip():
+        user_turns.append(user_message)
+
+    last_assistant = ""
+    for msg in reversed(history):
+        if msg.role == "assistant":
+            last_assistant = msg.content.lower()
+            break
+
+    hmo: str | None = None
+    plan_tier: str | None = None
+    doctor_track: str | None = None
+    receipt_amount: float | None = None
+    prior_consultations: int | None = None
+
+    for idx, turn in enumerate(user_turns):
+        is_latest = idx == len(user_turns) - 1
+        expect_tier = is_latest and (
+            "תוכנית" in last_assistant or "שב\"ן" in last_assistant or "שב״ן" in last_assistant or "tier" in last_assistant
+        )
+        expect_amount = is_latest and (
+            "קבלה" in last_assistant
+            or "סכום" in last_assistant
+            or "שילמת" in last_assistant
+            or "receipt" in last_assistant
+            or "amount" in last_assistant
+        )
+        expect_prior = is_latest and (
+            "כמה" in last_assistant
+            or "ניצלת" in last_assistant
+            or "קודמות" in last_assistant
+            or "תבעת" in last_assistant
+            or "prior" in last_assistant
+            or "already claimed" in last_assistant
+            or "how many" in last_assistant
+        )
+
+        hmo = _extract_hmo(turn) or hmo
+        plan_tier = _extract_plan_tier(turn, expect_tier_reply=expect_tier) or plan_tier
+        doctor_track = _extract_doctor_track(turn) or doctor_track
+
+        extracted_amount = _extract_receipt_amount(turn, expect_amount_reply=expect_amount)
+        if extracted_amount is not None:
+            receipt_amount = extracted_amount
+
+        extracted_prior = _extract_prior_consultations(turn, expect_prior_reply=expect_prior)
+        if extracted_prior is not None:
+            prior_consultations = extracted_prior
+
+    if profile is not None:
+        if not hmo and profile.hmo and profile.hmo.strip():
+            hmo = _extract_hmo(profile.hmo) or profile.hmo.strip()
+        if not plan_tier and profile.plan_tier and profile.plan_tier.strip():
+            plan_tier = _extract_plan_tier(profile.plan_tier, expect_tier_reply=True) or profile.plan_tier.strip()
+        if prior_consultations is None and profile.prior_consultations_used is not None:
+            prior_consultations = profile.prior_consultations_used
+
+    plan_tier = _resolve_tier_with_hmo(plan_tier, hmo)
+
+    return {
+        "hmo": hmo,
+        "plan_tier": plan_tier,
+        "doctor_track": doctor_track,
+        "receipt_amount": receipt_amount,
+        "prior_consultations_used": prior_consultations,
+    }
+
+
+def _format_clarifying_reply(
+    inputs: dict[str, object],
+    has_docs: bool,
+) -> str:
+    known_parts: list[str] = []
+    if inputs["hmo"]:
+        known_parts.append(f"קופת חולים: **{inputs['hmo']}**")
+    if inputs["plan_tier"]:
+        known_parts.append(f"תוכנית ביטוח: **{inputs['plan_tier']}**")
+    if inputs["doctor_track"]:
+        track_label = "פרטי (מסלול החזר)" if inputs["doctor_track"] == "private" else "בהסדר קופה"
+        known_parts.append(f"מסלול: **{track_label}**")
+    if inputs["receipt_amount"] is not None:
+        known_parts.append(f"סכום הקבלה: **{inputs['receipt_amount']:,.2f} ש\"ח**")
+    if inputs["prior_consultations_used"] is not None:
+        known_parts.append(f"התייעצויות קודמות שנוצלו השנה: **{inputs['prior_consultations_used']}**")
+
+    missing_questions: list[str] = []
+    if not inputs["hmo"] and not inputs["plan_tier"]:
+        missing_questions.append(
+            "באיזו **קופת חולים** (כללית, מכבי, מאוחדת או לאומית) ואיזו **תוכנית ביטוח משלים (שב\"ן)** אתם מבוטחים?"
+        )
+    elif not inputs["hmo"]:
+        missing_questions.append("באיזו **קופת חולים** (כללית, מכבי, מאוחדת או לאומית) אתם מבוטחים?")
+    elif not inputs["plan_tier"]:
+        missing_questions.append("מהי **תוכנית הביטוח המשלים (שב\"ן)** שלכם בקופה?")
+
+    if not inputs["doctor_track"]:
+        missing_questions.append(
+            "האם הרופא המומחה נמצא ברשימת **רופאים בהסדר** של הקופה, או שמדובר ברופא **פרטי לחלוטין** (מסלול החזר)?"
+        )
+    if inputs["receipt_amount"] is None:
+        missing_questions.append("מהו הסכום ששילמתם בפועל (**סכום הקבלה בש\"ח**)?")
+    if inputs["prior_consultations_used"] is None:
+        missing_questions.append(
+            "כמה **התייעצויות עם רופא מומחה / חוות דעת שנייה** כבר ניצלתם ותבעתם בשנה הקלנדרית הנוכחית?"
+        )
+
+    lines: list[str] = [
+        "אוכל לעזור לחשב את ההחזר עבור התייעצות עם רופא מומחה. לפני ביצוע החישוב, אשמח לכמה פרטים חסרים:"
+    ]
+    if known_parts:
+        lines.append("")
+        lines.append("**פרטים שצוינו עד כה:** " + " | ".join(known_parts))
+    lines.append("")
+    for idx, question in enumerate(missing_questions, start=1):
+        lines.append(f"{idx}. {question}")
+
+    if not has_docs:
+        lines.append("")
+        lines.append(
+            "_הערה: בתיקיית `data/` אין כרגע קובצי כל זכות / משרד הבריאות רשמיים, "
+            "ולכן החישוב הקרוב יתבצע באמצעות ערכי דמה (stub) המסומנים בבירור._"
+        )
+    return "\n".join(lines)
+
+
+def _format_calculation_reply(
+    inputs: dict[str, object],
+    result: ReimbursementResult,
+    rate: float,
+    cap: float,
+    quota: int,
+    is_stub: bool,
+    citations: list[str],
+) -> str:
+    rate_pct_val = round(rate * 100, 2)
+    rate_pct = int(rate_pct_val) if rate_pct_val.is_integer() else rate_pct_val
+    receipt_amount = float(inputs["receipt_amount"])  # type: ignore[arg-type]
+    prior_used = int(inputs["prior_consultations_used"])  # type: ignore[arg-type]
+
+    source_badge = (
+        "**[פרמטרי פוליסה לדוגמה (STUB) — בתיקיית `data/` עדיין אין נתונים רשמיים תואמים]**"
+        if is_stub
+        else "**[הנתונים נשלפו ממסמכים רשמיים בתיקיית `data/`]**"
+    )
+
+    lines: list[str] = [
+        "### הערכת החזר עבור התייעצות עם רופא מומחה",
+        "",
+        source_badge,
+        "",
+        f"- **תוכנית המבוטח:** {inputs['hmo']} — {inputs['plan_tier']}",
+        "- **מסלול ההתייעצות:** רופא מומחה פרטי (מסלול החזר)",
+        f"- **סכום הקבלה:** {receipt_amount:,.2f} ש\"ח",
+        f"- **התייעצויות קודמות שנוצלו השנה:** {prior_used} מתוך {quota}"
+        + (" *(מכסת דמה / stub)*" if is_stub else ""),
+        f"- **תנאי הפוליסה שהופעלו:** החזר של {rate_pct}%, עד תקרה של {cap:,.2f} ש\"ח לביקור"
+        + (" *(שיעור ותקרה לדוגמה / stub)*" if is_stub else ""),
+        "",
+    ]
+
+    if result.eligible:
+        uncapped = round(receipt_amount * rate, 2)
+        cap_note = (
+            f" (הוגבל מתוך {uncapped:,.2f} ש\"ח לתקרת הביקור של {cap:,.2f} ש\"ח)"
+            if uncapped > cap
+            else ""
+        )
+        lines.extend(
+            [
+                f"**החזר משוער:** **{result.reimbursement_amount:,.2f} ש\"ח**{cap_note}",
+                f"**יתרת המכסה השנתית לאחר תביעה זו:** **{result.remaining_quota}** התייעצויות",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                f"**זכאות:** אין זכאות להחזר נוסף בשנה הקלנדרית הנוכחית — כבר נוצלו {prior_used} מתוך {quota} התייעצויות שנתיות.",
+                f"**החזר משוער:** **{result.reimbursement_amount:,.2f} ש\"ח**",
+                f"**יתרת המכסה השנתית:** **{result.remaining_quota}**",
+            ]
+        )
+
+    lines.extend(
+        [
+            "",
+            "**מסמכים נדרשים להגשת התביעה** *(יש לאמת מול ההנחיות הרשמיות כאשר `data/` מאוכלסת)*:",
+            "- חשבונית מס / קבלה מקורית הכוללת את שם הרופא המומחה והסכום ששולם.",
+            "- סיכום ביקור רפואי / חוות דעת כתובה מהרופא המומחה.",
+        ]
+    )
+
+    if citations:
+        lines.append("")
+        lines.append("**מקורות (`data/`):** " + ", ".join(f"`{c}`" for c in citations))
+    else:
+        lines.append("")
+        lines.append("**מקורות:** אין (בתיקיית `data/` לא נמצאו כרגע מסמכים תואמים; נעשה שימוש בערכי דמה).")
+
+    return "\n".join(lines)
+
+
 def run_agent_turn(
     user_message: str,
     history: list[ChatMessage],
@@ -59,4 +622,81 @@ def run_agent_turn(
     ``source.calculator`` using only retrieved policy figures, and refuses to
     guess when a topic or rule is absent from ``data/``.
     """
-    pass
+    inputs = _gather_user_inputs(user_message, history, profile)
+
+    query_terms = [
+        "התייעצות רופא מומחה חוות דעת שנייה החזר",
+        "specialist doctor consultation second opinion reimbursement",
+    ]
+    if inputs["hmo"]:
+        hmo_val = str(inputs["hmo"])
+        query_terms.extend(_HMO_ALIASES.get(hmo_val, (hmo_val,)))
+    if inputs["plan_tier"]:
+        tier_val = str(inputs["plan_tier"])
+        query_terms.extend(_TIER_ALIASES.get(tier_val, (tier_val,)))
+    if user_message.strip():
+        query_terms.append(user_message.strip())
+
+    passages = retrieve_clauses(" ".join(query_terms), data_dir=data_dir, top_k=5)
+    citations = list(dict.fromkeys(p.source_file for p in passages))
+
+    if _OUT_OF_SCOPE_RE.search(user_message) and not _IN_SCOPE_RE.search(user_message):
+        direct_passages = retrieve_clauses(user_message, data_dir=data_dir, top_k=3)
+        if not direct_passages:
+            return AgentResponse(
+                reply=(
+                    "איני יכול לענות על פנייה זו מכיוון שהיא חורגת מתחום הידע הנתמך של ClaimMate AI "
+                    "(**התייעצות עם רופא מומחה** ו**בדיקות אבחנתיות מתקדמות כגון MRI/CT**), "
+                    "ולא נמצאו סעיפים רשמיים תואמים בתיקיית `data/`.\n\n"
+                    "ניתן להשתמש ב**חיפוש מילות המפתח בחלונית החיפוש** כדי לבדוק אילו מסמכים קיימים כרגע בתיקיית `data/`."
+                ),
+                citations=[],
+            )
+
+    if inputs["doctor_track"] == "arrangement":
+        reply_lines = [
+            "התייעצות עם רופא מומחה במסלול **הסדר** של קופת החולים כרוכה בדרך כלל בהשתתפות עצמית קבועה מראש במרפאה, "
+            "ולא בהחזר בדיעבד על קבלה פרטית.",
+            "",
+            "אם הרופא **אינו** ברשימת ההסדר של הקופה (כלומר במסלול פרטי / מסלול החזר), עדכנו אותי "
+            "וציינו את הפרטים החסרים (קופת חולים, תוכנית השב\"ן, סכום הקבלה ומספר ההתייעצויות שכבר נוצלו השנה) כדי שאוכל לחשב את ההחזר.",
+        ]
+        if citations:
+            reply_lines.extend(["", "**מקורות (`data/`):** " + ", ".join(f"`{c}`" for c in citations)])
+        return AgentResponse(reply="\n".join(reply_lines), citations=citations)
+
+    missing_required = (
+        not inputs["hmo"]
+        or not inputs["plan_tier"]
+        or not inputs["doctor_track"]
+        or inputs["receipt_amount"] is None
+        or inputs["prior_consultations_used"] is None
+    )
+    if missing_required:
+        return AgentResponse(
+            reply=_format_clarifying_reply(inputs, has_docs=bool(passages)),
+            citations=citations,
+        )
+
+    rate, cap, quota, is_stub = _extract_policy_parameters(
+        passages,
+        hmo=str(inputs["hmo"]),
+        plan_tier=str(inputs["plan_tier"]),
+    )
+    result = calculate_consultation_reimbursement(
+        receipt_amount=float(inputs["receipt_amount"]),  # type: ignore[arg-type]
+        prior_consultations_used=int(inputs["prior_consultations_used"]),  # type: ignore[arg-type]
+        reimbursement_rate=rate,
+        per_visit_cap=cap,
+        annual_quota=quota,
+    )
+    reply = _format_calculation_reply(
+        inputs=inputs,
+        result=result,
+        rate=rate,
+        cap=cap,
+        quota=quota,
+        is_stub=is_stub,
+        citations=citations,
+    )
+    return AgentResponse(reply=reply, citations=citations)

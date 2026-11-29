@@ -33,17 +33,17 @@ This document defines how the ClaimMate AI MVP is divided into single-responsibi
 * **Strict Boundaries:** Stores **no** hardcoded percentages, caps, or HMO rules. It does not read `data/` directly and does not call an LLM; every policy parameter must be supplied explicitly by the caller.
 
 ### `source/agent.py` — AI Agent Logic `[Used in Scenario 1]`
-* **Sole Responsibility:** Running the multi-turn conversational agent loop, grounding every claim in retrieved `data/` passages, asking clarifying questions, invoking deterministic calculation tools, and refusing to guess when evidence is absent.
+* **Sole Responsibility:** Running the multi-turn conversational agent loop in Hebrew, grounding every claim in retrieved `data/` passages, asking clarifying questions, invoking deterministic calculation tools, and refusing to guess when evidence is absent.
 * **What it provides:**
-  * Analyzes the user's message alongside any policyholder profile fields passed from the UI.
+  * Parses Hebrew (and English) policyholder inputs alongside any profile fields passed from the UI (HMO names such as `כללית`, `מכבי`, `מאוחדת`, `לאומית`, Shaban tiers, `פרטי` vs. `הסדר`, ILS amounts, and prior visits).
   * Requests relevant official clauses from `source/knowledge_base.py`.
-  * Identifies missing user details required by the retrieved rules (e.g., HMO, Shaban tier, arrangement vs. private doctor status, receipt amount, consultations already used) and asks concise clarifying questions.
+  * Identifies missing user details required by the retrieved rules and responds in natural Hebrew with concise clarifying questions.
   * Extracts the exact policy figures (percentages, caps, quotas, co-pays) exclusively from the retrieved `data/` excerpts and delegates arithmetic to `source/calculator.py` via tool calling.
-  * Enforces strict scope and evidence boundaries: if the query is outside the two supported domains or `data/` lacks the required rule/figure, skips `source/calculator.py` and clearly informs the user what is missing.
+  * Enforces strict scope and evidence boundaries: if the query is outside the two supported domains or `data/` lacks the required rule/figure, skips `source/calculator.py` and clearly informs the user in Hebrew what is missing.
 * **Strict Boundaries:** Never performs math in LLM text, never reads `data/` files directly (always goes through `source/knowledge_base.py`), and has no Streamlit UI dependencies.
 
 ### `source/app.py` — User Interface `[Used in Scenario 1]`
-* **Sole Responsibility:** Presenting the dual-pane Streamlit web interface, managing session state, and routing user actions to the backend modules.
+* **Sole Responsibility:** Presenting the Hebrew-first, full-RTL dual-pane Streamlit web interface, managing session state, and routing user actions to the backend modules.
 * **What it provides:**
   * **Sidebar (Policyholder Profile):** Captures optional user context (HMO, supplemental tier, prior consultations used) stored in UI session state.
   * **Left Pane (Personal AI Assistant):** Displays the multi-turn conversation and sends user messages + profile context to `source/agent.py`.
@@ -88,7 +88,7 @@ flowchart LR
 ### Detailed Step-by-Step Walkthrough (Scenario 1)
 
 1. **User Input Capture (`source/app.py`):**
-   The policyholder enters a specialist consultation question in the Left Pane chat (e.g., asking how much reimbursement they will get for a 1,200 ILS private orthopedic specialist visit), alongside any profile attributes already filled in the sidebar (HMO, Shaban tier, prior consultations used).
+   The policyholder enters a specialist consultation question in Hebrew in the Assistant chat pane (e.g., *"הייתי אתמול אצל אורתופד מומחה פרטי ושילמתי 1,200 ש\"ח. כמה החזר אקבל מהביטוח המשלים של קופת החולים?"*), alongside any profile attributes already filled in the RTL sidebar (HMO, Shaban tier, prior consultations used).
 2. **UI-to-Agent Handoff (`source/app.py` → `source/agent.py`):**
    `source/app.py` appends the message to session chat history and passes the conversation history plus sidebar profile context to `source/agent.py`.
 3. **Official Clause Retrieval (`source/agent.py` → `source/knowledge_base.py` → `data/`):**

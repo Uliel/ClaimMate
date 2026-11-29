@@ -1,24 +1,26 @@
 # ClaimMate AI: Test Scenarios
 
-> **Grounding Constraint (Applies to All Scenarios):** Every eligibility rule, reimbursement percentage, per-visit or annual cap, co-payment amount, and required form **must be retrieved dynamically from the official Kol Zchut and Ministry of Health documents stored in `data/`**. No percentages, caps, or policy thresholds may be hardcoded in prompts, tools, or UI code. If a required figure or rule is missing from `data/`, the system must refuse to guess.
+> **Grounding & Localization Constraint (Applies to All Scenarios):** Every eligibility rule, reimbursement percentage, per-visit or annual cap, co-payment amount, and required form **must be retrieved dynamically from the official Kol Zchut and Ministry of Health documents stored in `data/`**. No percentages, caps, or policy thresholds may be hardcoded in prompts, tools, or UI code. If a required figure or rule is missing from `data/`, the system must refuse to guess. All user-facing UI labels and assistant dialogue are presented in **Hebrew (RTL)**.
 
 ---
 
 ## Scenario 1: Specialist Doctor Consultation Reimbursement Calculation
 * **Track:** Specialist Doctor Consultations (התייעצות עם רופא מומחה / חוות דעת שנייה)
 * **User Goal:** A policyholder visited a private specialist (or requested a second opinion), paid out of pocket, and wants to know whether they are eligible for reimbursement, how much money they will receive back, and how to submit the claim.
-* **Initial User Input (Example):** *"I went to a private orthopedic specialist yesterday and paid 1,200 ILS. How much will my HMO supplemental insurance refund me?"*
-* **Missing Details the Agent Must Clarify (Multi-Turn):**
-  1. Which HMO and supplemental insurance tier (Shaban) the policyholder belongs to (if not already set in the sidebar profile).
-  2. Whether the specialist is on the HMO's arrangement/agreement list or completely private (reimbursement track), and whether the visit qualifies under the rules retrieved from `data/`.
+* **Initial User Input (Example, Hebrew):** *"הייתי אתמול אצל אורתופד מומחה פרטי ושילמתי 1,200 ש\"ח. כמה החזר אקבל מהביטוח המשלים של קופת החולים?"*
+* **Missing Details the Agent Must Clarify (Multi-Turn, Hebrew):**
+  1. Which HMO (`כללית`, `מכבי`, `מאוחדת`, `לאומית`) and supplemental insurance tier (`שב"ן`) the policyholder belongs to (if not already set in the sidebar profile).
+  2. Whether the specialist is on the HMO's arrangement list (`רופא בהסדר`) or completely private (`פרטי / מסלול החזר`), and whether the visit qualifies under the rules retrieved from `data/`.
   3. How many specialist consultations/second opinions the policyholder has already claimed in the current calendar year.
+  * **Example Clarifying Reply (Hebrew):** *"אוכל לעזור לחשב את ההחזר עבור התייעצות עם רופא מומחה. לפני ביצוע החישוב, אשמח לכמה פרטים חסרים: 1. באיזו קופת חולים ואיזו תוכנית ביטוח משלים (שב"ן) אתם מבוטחים? 2. כמה התייעצויות עם רופא מומחה / חוות דעת שנייה כבר ניצלתם ותבעתם בשנה הקלנדרית הנוכחית?"*
+  * **Example User Follow-Up (Hebrew):** *"אני בכללית מושלם זהב, ולא ניצלתי התייעצויות השנה."*
 * **Expected System Behavior:**
   1. **Knowledge Retrieval (`data/`):** Retrieves the official Kol Zchut / Ministry of Health clauses governing specialist consultations and second opinions for the user's HMO/Shaban track, extracting the exact **reimbursement percentage**, **maximum per-visit cap**, and **annual consultation quota** from `data/`.
-  2. **Deterministic Calculation:** Passes the user's receipt amount (1,200 ILS), prior consultations used, and the **retrieved** percentage, cap, and quota from `data/` into the Python calculation tool to compute:
+  2. **Deterministic Calculation:** Passes the user's receipt amount (1,200 ש"ח), prior consultations used, and the **retrieved** percentage, cap, and quota from `data/` into the Python calculation tool to compute:
      * Whether a consultation slot remains in the annual quota.
      * Exact reimbursement amount (`min(receipt_amount * retrieved_rate, retrieved_cap)`).
      * Remaining annual consultations after this claim.
-  3. **Response & Guidance:** Presents the exact calculated payout, remaining quota, required claim documents (e.g., original receipt/tax invoice and medical summary as specified in `data/`), and explicit citations to the source files in `data/`.
+  3. **Response & Guidance (Hebrew):** Presents the exact calculated payout (`החזר משוער`), remaining annual quota (`יתרת המכסה השנתית`), required claim documents (`חשבונית מס / קבלה מקורית` and `סיכום ביקור רפואי` as specified in `data/`), and explicit citations (`מקורות`) to the source files in `data/`.
 
 ---
 

@@ -12,8 +12,8 @@
 | :--- | :--- | :--- |
 | **Knowledge Retrieval (`data/`)** | Loads, indexes, and searches official Kol Zchut and Ministry of Health documents for both keyword search and RAG context | `source/knowledge_base.py` |
 | **Deterministic Calculations** | Executes pure Python math for reimbursement payouts, annual cap remaining, and co-pay calculations using figures retrieved from `data/` | `source/calculator.py` |
-| **AI Agent Logic** | Conducts multi-turn clarifying dialogue, retrieves official clauses via RAG, invokes calculation tools, and enforces refusal when evidence is missing | `source/agent.py` |
-| **User Interface** | Streamlit dual-pane web app with a policyholder context sidebar, deterministic search pane, and AI assistant chat pane | `source/app.py` |
+| **AI Agent Logic** | Conducts multi-turn clarifying dialogue in Hebrew, retrieves official clauses via RAG, invokes calculation tools, and enforces refusal when evidence is missing | `source/agent.py` |
+| **User Interface** | Hebrew-first RTL Streamlit dual-pane web app with a policyholder context sidebar, deterministic search pane, and AI assistant chat pane | `source/app.py` |
 
 ## Covered Knowledge Domains
 1. **Specialist Doctor Consultations (התייעצות עם רופא מומחה / חוות דעת שנייה):** Eligibility conditions, referral or specialist tier requirements, annual consultation quotas, reimbursement percentages, and per-visit caps as documented in official Kol Zchut and Ministry of Health sources in `data/`.
