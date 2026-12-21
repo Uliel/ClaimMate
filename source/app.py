@@ -55,6 +55,7 @@ html, body, .stApp,
 }
 .stTextInput input,
 .stTextArea textarea,
+.stChatInput textarea,
 .stNumberInput input,
 [data-baseweb="select"],
 [data-baseweb="select"] * ,
@@ -73,6 +74,26 @@ html, body, .stApp,
 code, pre {
     direction: ltr;
     unicode-bidi: isolate;
+}
+[data-testid="stMainBlockContainer"] {
+    padding-top: 3.25rem;
+    padding-bottom: 1rem;
+}
+.st-key-claim_chat_history > [data-testid="stVerticalBlock"],
+.st-key-claim_chat_history {
+    scroll-behavior: auto;
+}
+[data-testid="stChatMessage"] {
+    border-radius: 0.85rem;
+}
+[data-testid="stChatInput"] textarea {
+    direction: rtl;
+    text-align: right;
+}
+@media (max-width: 640px) {
+    [data-testid="stMainBlockContainer"] {
+        padding-inline: 1rem;
+    }
 }
 </style>
 """
@@ -134,43 +155,36 @@ def render_sidebar() -> PolicyholderProfile:
 def render_assistant_pane(profile: PolicyholderProfile) -> None:
     """Render the Left Pane conversational AI assistant and route turns to ``source.agent``."""
     st.subheader("עוזר אישי חכם")
-    st.caption(
-        "שאלו על החזרים עבור התייעצות עם רופא מומחה או זכאות לבדיקות אבחנתיות. "
-        "החישובים מתבצעים באופן דטרמיניסטי בכלי Python."
-    )
+    st.caption("שאלו על זכויות, החזרים או בדיקות אבחנתיות.")
 
     messages: list[ChatMessage] = st.session_state.setdefault("messages", [])
     citations_by_index: dict[int, list[str]] = st.session_state.setdefault("citations_by_index", {})
 
-    if not messages:
-        st.info(
-            'נסו את תרחיש 1: *"הייתי אתמול אצל אורתופד מומחה פרטי ושילמתי 1,200 ש"ח. '
-            'כמה החזר אקבל מהביטוח המשלים של קופת החולים?"*'
-        )
+    # Only the message history scrolls; the composer is outside it.
+    with st.container(height=400, border=True, key="claim_chat_history", autoscroll=True):
+        if not messages:
+            with st.chat_message("assistant"):
+                st.markdown("שלום! איך אוכל לעזור לכם להבין את זכויות הביטוח שלכם?")
+                st.caption('לדוגמה: שילמתי 1,200 ש"ח לרופא מומחה פרטי. איך בודקים החזר?')
+        for idx, message in enumerate(messages):
+            with st.chat_message(message.role):
+                st.markdown(message.content)
+                citations = citations_by_index.get(idx, [])
+                if message.role == "assistant" and citations:
+                    st.caption("מקורות: " + ", ".join(f"`{src}`" for src in citations))
 
-    for idx, message in enumerate(messages):
-        with st.chat_message(message.role):
-            st.markdown(message.content)
-            citations = citations_by_index.get(idx, [])
-            if message.role == "assistant" and citations:
-                st.caption("מקורות: " + ", ".join(f"`{src}`" for src in citations))
+    user_input = st.chat_input("כתבו שאלה או השלימו פרטים...", key="claim_chat_input")
+    st.caption("הדגמת לימודים: אין להזין מידע אישי או רפואי אמיתי.")
 
-    with st.form("assistant_chat_form", clear_on_submit=True):
-        user_input = st.text_area(
-            "השאלה שלכם או פרטים להשלמה",
-            placeholder="תארו את ההתייעצות או ענו לשאלות העוזר האישי...",
-            height=90,
-        )
-        submitted = st.form_submit_button("שליחה", type="primary", use_container_width=True)
-
-    if submitted and user_input.strip():
+    if user_input and user_input.strip():
         clean_input = user_input.strip()
         prior_history = list(messages)
-        response: AgentResponse = run_agent_turn(
-            user_message=clean_input,
-            history=prior_history,
-            profile=profile,
-        )
+        with st.spinner("בודק את השאלה..."):
+            response: AgentResponse = run_agent_turn(
+                user_message=clean_input,
+                history=prior_history,
+                profile=profile,
+            )
         messages.append(ChatMessage(role="user", content=clean_input))
         assistant_index = len(messages)
         messages.append(ChatMessage(role="assistant", content=response.reply))
@@ -181,21 +195,21 @@ def render_assistant_pane(profile: PolicyholderProfile) -> None:
 
 def render_search_pane() -> None:
     """Render the Right Pane deterministic keyword search routed directly to ``source.knowledge_base``."""
-    st.subheader("חיפוש סעיפים רשמיים (ישיר, ללא AI)")
-    st.caption("חיפוש מילות מפתח דטרמיניסטי במסמכי כל זכות ומשרד הבריאות המקומיים בתיקיית `data/`.")
+    st.subheader("חיפוש במקורות רשמיים")
+    st.caption("חיפוש ישיר במסמכים המקומיים, ללא AI.")
 
     with st.form("keyword_search_form"):
         query = st.text_input(
             "מילות מפתח לחיפוש",
             value=st.session_state.get("search_query", ""),
-            placeholder="לדוגמה: רופא מומחה, כללית, 80%, טופס 17, MRI",
+            placeholder="לדוגמה: רופא מומחה, כללית, טופס 17",
         )
         st.form_submit_button("חיפוש סעיפים", use_container_width=True)
 
     st.session_state["search_query"] = query
 
     if not query.strip():
-        st.info("הזינו מילות מפתח למעלה כדי לצפות בסעיפים המקוריים מתוך `data/` ללא מעורבות AI.")
+        st.caption("כאן יופיעו הסעיפים התואמים לחיפוש.")
         return
 
     passages: list[DocumentPassage] = search_keywords(query.strip())
@@ -207,15 +221,16 @@ def render_search_pane() -> None:
         return
 
     st.caption(f"מוצגים {len(passages)} קטעים תואמים:")
-    for idx, passage in enumerate(passages, start=1):
-        heading = passage.section_heading or "קטע מתוך מסמך"
-        with st.expander(f"{idx}. {passage.source_file} — {heading}", expanded=(idx <= 3)):
-            st.markdown(passage.text)
+    with st.container(height=290, border=True, key="claim_search_results"):
+        for idx, passage in enumerate(passages, start=1):
+            heading = passage.section_heading or "קטע מתוך מסמך"
+            with st.expander(f"{passage.source_file} — {heading}", expanded=(idx == 1)):
+                st.markdown(passage.text)
 
 
 def main() -> None:
     """Initialize Streamlit state and render the sidebar and dual-pane RTL layout."""
-    st.set_page_config(page_title="ClaimMate AI — עוזר זכויות בריאות", page_icon="🩺", layout="wide")
+    st.set_page_config(page_title="ClaimMate AI — עוזר זכויות בריאות", page_icon="🩺", layout="wide", initial_sidebar_state="auto")
     st.markdown(_RTL_CSS, unsafe_allow_html=True)
     st.session_state.setdefault("messages", [])
     st.session_state.setdefault("citations_by_index", {})
@@ -224,9 +239,9 @@ def main() -> None:
     profile = render_sidebar()
 
     st.title("ClaimMate AI")
-    st.caption("עוזר חכם לזכויות ביטוח בריאות בישראל — התייעצויות עם רופאים מומחים ובדיקות אבחנתיות")
+    st.caption("בדיקת זכויות ביטוח בריאות בישראל")
 
-    left_pane, right_pane = st.columns([3, 2], gap="large")
+    left_pane, right_pane = st.columns([3, 2], gap="medium")
     with left_pane:
         render_assistant_pane(profile)
     with right_pane:

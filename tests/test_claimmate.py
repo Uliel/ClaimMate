@@ -279,6 +279,27 @@ class LLMExtractionTests(unittest.TestCase):
 
 
 class AppInterfaceTests(unittest.TestCase):
+    def test_chat_input_preserves_history_and_can_reset(self) -> None:
+        from streamlit.testing.v1 import AppTest
+
+        with patch("source.agent._gemini_key", return_value=None):
+            app = AppTest.from_file(str(Path(app_module.__file__))).run()
+            self.assertEqual(len(app.exception), 0)
+            self.assertEqual(len(app.chat_input), 1)
+            app.chat_input[0].set_value(
+                "הייתי אצל רופא מומחה פרטי וזה יצא לי 1200"
+            ).run()
+            self.assertEqual(len(app.exception), 0)
+            self.assertEqual(len(app.session_state["messages"]), 2)
+            self.assertIn("1,200.00", app.session_state["messages"][1].content)
+            app.chat_input[0].set_value("אני בכללית").run()
+            self.assertEqual(len(app.exception), 0)
+            self.assertEqual(len(app.session_state["messages"]), 4)
+            self.assertEqual(len(app.chat_input), 1)
+            next(button for button in app.button if button.label == "נקה שיחה").click().run()
+            self.assertEqual(len(app.exception), 0)
+            self.assertEqual(app.session_state["messages"], [])
+
     def test_app_signatures_and_hebrew_rtl_constants(self) -> None:
         self.assertEqual(app_module._HMO_OPTIONS, ["לא צוין", "כללית", "מכבי", "מאוחדת", "לאומית"])
         self.assertIn("מושלם זהב", app_module._TIER_OPTIONS)
